@@ -11,7 +11,7 @@
    See the README file in the top-level LAMMPS directory.
 ------------------------------------------------------------------------- */
 
-#include "meam.h"
+#include "oldmeam.h"
 
 #include "math_const.h"
 
@@ -23,7 +23,7 @@ using MathConst::MY_PI;
 
 //     do a sanity check on index parameters
 
-void MEAM::meam_checkindex(int num, int lim, int nidx, int *idx /*idx(3)*/, int *ierr)
+void MEAMOld::meam_checkindex(int num, int lim, int nidx, int *idx /*idx(3)*/, int *ierr)
 {
   //: idx[0..2]
   *ierr = 0;
@@ -37,6 +37,11 @@ void MEAM::meam_checkindex(int num, int lim, int nidx, int *idx /*idx(3)*/, int 
       *ierr = 3;
       return;
     }
+  }
+
+  if (STRICT_IJ_ORDER && (num >= 2) && (idx[0] > idx[1])) {
+    *ierr = 4;
+    return;
   }
 }
 
@@ -73,7 +78,7 @@ void MEAM::meam_checkindex(int num, int lim, int nidx, int *idx /*idx(3)*/, int 
 //     2 = not enough indices given
 //     3 = an element index is out of range
 
-void MEAM::meam_setup_param(int which, double value, int nindex, int *index /*index(3)*/,
+void MEAMOld::meam_setup_param(int which, double value, int nindex, int *index /*index(3)*/,
                             int *errorflag)
 {
   //: index[0..2]

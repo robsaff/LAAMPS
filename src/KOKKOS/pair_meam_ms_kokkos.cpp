@@ -12,7 +12,7 @@
 ------------------------------------------------------------------------- */
 
 #include "pair_meam_ms_kokkos.h"
-#include "meam.h"
+#include "oldmeam.h"
 
 using namespace LAMMPS_NS;
 

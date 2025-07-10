@@ -11,7 +11,7 @@
 
    See the README file in the top-level LAMMPS directory.
 ------------------------------------------------------------------------- */
-#include "meam.h"
+#include "oldmeam.h"
 
 #include "math_special.h"
 
@@ -20,7 +20,7 @@
 
 using namespace LAMMPS_NS;
 
-void MEAM::meam_force(int i, int eflag_global, int eflag_atom, int vflag_global, int vflag_atom,
+void MEAMOld::meam_force(int i, int eflag_global, int eflag_atom, int vflag_global, int vflag_atom,
                       double *eng_vdwl, double *eatom, int /*ntype*/, int *type, int *fmap,
                       double **scale, double **x, int numneigh, int *firstneigh, int numneigh_full,
                       int *firstneigh_full, int fnoffset, double **f, double **vatom,
@@ -112,12 +112,12 @@ void MEAM::meam_force(int i, int eflag_global, int eflag_atom, int vflag_global,
         phip = (phirar6[ind][kk] * pp + phirar5[ind][kk]) * pp + phirar4[ind][kk];
 
         if (eflag_either != 0) {
-          double phi_sc = phi * scaleij;
+          double phi_sc = phi * scaleij * sij;
           if (eflag_global != 0)
-            *eng_vdwl = *eng_vdwl + phi_sc * sij;
+            *eng_vdwl = *eng_vdwl + phi_sc;
           if (eflag_atom != 0) {
-            eatom[i] = eatom[i] + 0.5 * phi_sc * sij;
-            eatom[j] = eatom[j] + 0.5 * phi_sc * sij;
+            eatom[i] = eatom[i] + 0.5 * phi_sc;
+            eatom[j] = eatom[j] + 0.5 * phi_sc;
           }
         }
 

@@ -11,11 +11,11 @@
 
    See the README file in the top-level LAMMPS directory.
 ------------------------------------------------------------------------- */
-#include "meam.h"
+#include "oldmeam.h"
 
 using namespace LAMMPS_NS;
 
-void MEAM::meam_dens_final(int nlocal, int eflag_either, int eflag_global, int eflag_atom,
+void MEAMOld::meam_dens_final(int nlocal, int eflag_either, int eflag_global, int eflag_atom,
                            double *eng_vdwl, double *eatom, int /*ntype*/, int *type, int *fmap,
                            double **scale, int &errorflag)
 {
