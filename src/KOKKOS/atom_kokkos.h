@@ -61,6 +61,7 @@ class AtomKokkos : public Atom {
   DAT::tdual_tagint_2d k_improper_atom1, k_improper_atom2, k_improper_atom3, k_improper_atom4;
 
   DAT::tdual_float_2d k_dvector;
+  DAT::tdual_int_2d k_ivector;
 
   // SPIN package
 
