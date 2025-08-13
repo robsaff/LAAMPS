@@ -33,9 +33,13 @@ FixPropertyAtomKokkos::FixPropertyAtomKokkos(LAMMPS *lmp, int narg, char **arg) 
 
   dvector_flag = 0;
   ivector_flag = 0;
+  darray_flag = 0;
+  iarray_flag = 0;
   for (int nv = 0; nv < nvalue; nv++) {
     if (styles[nv] == IVEC) ivector_flag = 1;
     if (styles[nv] == DVEC) dvector_flag = 1;
+    if (styles[nv] == IARRAY) iarray_flag = 1;
+    if (styles[nv] == DARRAY) darray_flag = 1;
   }
 }
 
@@ -120,13 +124,23 @@ void FixPropertyAtomKokkos::grow_arrays(int nmax)
                           "atom:dvector");
       atomKK->sync(Host,DVECTOR_MASK);
     } else if (styles[nv] == IARRAY) {
-      memory->grow(atom->iarray[index[nv]], nmax, cols[nv], "atom:iarray");
-      size_t nbytes = (size_t) (nmax - nmax_old) * cols[nv] * sizeof(int);
-      if (nbytes) memset(&atom->iarray[index[nv]][nmax_old][0], 0, nbytes);
+      atomKK->sync(Device,IARRAY_MASK);
+      atomKK->modified(Device,IARRAY_MASK);
+
+      for(std::size_t i = 0; i < atomKK->k_iarray.size(); i++) {
+        auto name = fmt::format("atom:iarray[{}]", i);
+        memoryKK->grow_kokkos(atomKK->k_iarray[i], atom->iarray[i], nmax, atomKK->k_iarray[i].extent(1), name.c_str());
+      }
+      atomKK->sync(Host,IARRAY_MASK);
     } else if (styles[nv] == DARRAY) {
-      memory->grow(atom->darray[index[nv]], nmax, cols[nv], "atom:darray");
-      size_t nbytes = (size_t) (nmax - nmax_old) * cols[nv] * sizeof(double);
-      if (nbytes) memset(&atom->darray[index[nv]][nmax_old][0], 0, nbytes);
+      atomKK->sync(Device,DARRAY_MASK);
+      atomKK->modified(Device,DARRAY_MASK);
+
+      for(std::size_t i = 0; i < atomKK->k_darray.size(); i++) {
+        auto name = fmt::format("atom:darray[{}]", i);
+        memoryKK->grow_kokkos(atomKK->k_darray[i], atom->darray[i], nmax, atomKK->k_darray[i].extent(1), name.c_str());
+      }
+      atomKK->sync(Host,DARRAY_MASK);
     }
   }
   nmax_old = nmax;
@@ -142,12 +156,20 @@ void FixPropertyAtomKokkos::sync(ExecutionSpace space, unsigned int mask)
     if (rmass_flag && (mask & RMASS_MASK)) {atomKK->k_rmass.sync<LMPDeviceType>();}
     if (dvector_flag && (mask & DVECTOR_MASK)) atomKK->k_dvector.sync<LMPDeviceType>();
     if (ivector_flag && (mask & IVECTOR_MASK)) atomKK->k_ivector.sync<LMPDeviceType>();
+    if (darray_flag && (mask & DARRAY_MASK))
+      for(auto & kda : atomKK->k_darray) kda.sync<LMPDeviceType>();
+    if (iarray_flag && (mask & IARRAY_MASK))
+      for(auto & kia : atomKK->k_iarray) kia.sync<LMPDeviceType>();
   } else {
     if (molecule_flag && (mask & MOLECULE_MASK)) atomKK->k_molecule.sync<LMPHostType>();
     if (q_flag && (mask & Q_MASK)) atomKK->k_q.sync<LMPHostType>();
     if (rmass_flag && (mask & RMASS_MASK)) atomKK->k_rmass.sync<LMPHostType>();
     if (dvector_flag && (mask & DVECTOR_MASK)) atomKK->k_dvector.sync<LMPHostType>();
     if (ivector_flag && (mask & IVECTOR_MASK)) atomKK->k_ivector.sync<LMPHostType>();
+    if (darray_flag && (mask & DARRAY_MASK))
+      for(auto & kda : atomKK->k_darray) kda.sync<LMPHostType>();
+    if (iarray_flag && (mask & IARRAY_MASK))
+      for(auto & kia : atomKK->k_iarray) kia.sync<LMPHostType>();
   }
 }
 
@@ -166,6 +188,12 @@ void FixPropertyAtomKokkos::sync_overlapping_device(ExecutionSpace space, unsign
       atomKK->avecKK->perform_async_copy<DAT::tdual_float_2d>(atomKK->k_dvector,space);
     if ((mask & IVECTOR_MASK) && atomKK->k_ivector.need_sync<LMPDeviceType>())
       atomKK->avecKK->perform_async_copy<DAT::tdual_int_2d>(atomKK->k_ivector,space);
+    if (mask & DARRAY_MASK)
+      for(auto & kda : atomKK->k_darray)
+        if(kda.need_sync<LMPDeviceType>()) atomKK->avecKK->perform_async_copy<DAT::tdual_float_2d>(kda,space);
+    if (mask & IARRAY_MASK)
+      for(auto & kia : atomKK->k_iarray)
+        if(kia.need_sync<LMPDeviceType>()) atomKK->avecKK->perform_async_copy<DAT::tdual_int_2d>(kia,space);
   } else {
     if ((mask & MOLECULE_MASK) && atomKK->k_molecule.need_sync<LMPHostType>())
       atomKK->avecKK->perform_async_copy<DAT::tdual_tagint_1d>(atomKK->k_molecule,space);
@@ -177,6 +205,12 @@ void FixPropertyAtomKokkos::sync_overlapping_device(ExecutionSpace space, unsign
       atomKK->avecKK->perform_async_copy<DAT::tdual_float_2d>(atomKK->k_dvector,space);
     if ((mask & IVECTOR_MASK) && atomKK->k_ivector.need_sync<LMPHostType>())
       atomKK->avecKK->perform_async_copy<DAT::tdual_int_2d>(atomKK->k_ivector,space);
+    if (mask & DARRAY_MASK)
+      for(auto & kda : atomKK->k_darray)
+        if(kda.need_sync<LMPHostType>()) atomKK->avecKK->perform_async_copy<DAT::tdual_float_2d>(kda,space);
+    if (mask & IARRAY_MASK)
+      for(auto & kia : atomKK->k_iarray)
+        if(kia.need_sync<LMPHostType>()) atomKK->avecKK->perform_async_copy<DAT::tdual_int_2d>(kia,space);
   }
 }
 
@@ -190,11 +224,19 @@ void FixPropertyAtomKokkos::modified(ExecutionSpace space, unsigned int mask)
     if (rmass_flag && (mask & RMASS_MASK)) atomKK->k_rmass.modify<LMPDeviceType>();
     if (dvector_flag && (mask & DVECTOR_MASK)) atomKK->k_dvector.modify<LMPDeviceType>();
     if (ivector_flag && (mask & IVECTOR_MASK)) atomKK->k_ivector.modify<LMPDeviceType>();
+    if (darray_flag && (mask & DARRAY_MASK))
+      for(auto & kda : atomKK->k_darray) kda.modify<LMPDeviceType>();
+    if (iarray_flag && (mask & IARRAY_MASK))
+      for(auto & kia : atomKK->k_iarray) kia.modify<LMPDeviceType>();
   } else {
     if (molecule_flag && (mask & MOLECULE_MASK)) atomKK->k_molecule.modify<LMPHostType>();
     if (q_flag && (mask & Q_MASK)) atomKK->k_q.modify<LMPHostType>();
     if (rmass_flag && (mask & RMASS_MASK)) atomKK->k_rmass.modify<LMPHostType>();
     if (dvector_flag && (mask & DVECTOR_MASK)) atomKK->k_dvector.modify<LMPHostType>();
     if (ivector_flag && (mask & IVECTOR_MASK)) atomKK->k_ivector.modify<LMPHostType>();
+    if (darray_flag && (mask & DARRAY_MASK))
+      for(auto & kda : atomKK->k_darray) kda.modify<LMPHostType>();
+    if (iarray_flag && (mask & IARRAY_MASK))
+      for(auto & kia : atomKK->k_iarray) kia.modify<LMPHostType>();
   }
 }

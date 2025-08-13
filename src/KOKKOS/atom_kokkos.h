@@ -63,6 +63,9 @@ class AtomKokkos : public Atom {
   DAT::tdual_float_2d k_dvector;
   DAT::tdual_int_2d k_ivector;
 
+  std::vector<DAT::tdual_float_2d> k_darray;
+  std::vector<DAT::tdual_int_2d> k_iarray;
+
   // SPIN package
 
   DAT::tdual_float_1d_4 k_sp;
