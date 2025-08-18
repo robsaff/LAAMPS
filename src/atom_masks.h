@@ -61,6 +61,9 @@
 #define UCGNEW_MASK       0x01000000
 #define DUCHEM_MASK       0x02000000
 #define DVECTOR_MASK      0x04000000
+#define IVECTOR_MASK      0x08000000
+#define DARRAY_MASK       0x10000000
+#define IARRAY_MASK       0x20000000
 
 // granular
 
