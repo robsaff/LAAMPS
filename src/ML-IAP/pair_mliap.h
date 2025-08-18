@@ -26,6 +26,7 @@ namespace LAMMPS_NS {
 
 class PairMLIAP : public Pair {
  public:
+  friend class ComputeMLIAPPropertyAtom;
   PairMLIAP(class LAMMPS *);
   ~PairMLIAP() override;
   void compute(int, int) override;

@@ -24,6 +24,7 @@
 #include "memory_kokkos.h"
 #include "pair_mliap_kokkos.h"
 #include "pointers.h"
+#include <unordered_map>
 
 namespace LAMMPS_NS {
 // clang-format off
@@ -48,6 +49,35 @@ enum {
 };
 // clang-format on
 
+template <class DeviceType> class ExtraPropertiesKokkos : public ExtraProperties {
+  using execution_space = typename DeviceType::execution_space;
+  using memory_space = typename DeviceType::memory_space;
+
+public:
+  std::unordered_map<std::string, DAT::tdual_float_2d> k_data;
+  std::unordered_map<std::string, int> k_dims;
+  int k_nproperties; //May not be needed
+  int k_nlistatoms;
+
+  ExtraPropertiesKokkos(class LAMMPS*);
+  int get_dim(const std::string &);
+  LMP_FLOAT* get_device_pointer(const std::string &);
+  Kokkos::View<LMP_FLOAT**, Kokkos::LayoutRight, Kokkos::HostSpace> get_host_view(const std::string & name);
+  void register_extra_property(const std::string & name, int dim);
+  void grow(int new_nlistatoms);
+  void modify_host();
+  void modify_device();
+  void sync_host();
+  void sync_device();
+
+  //Might not be appropriate to be public
+  class LAMMPS *lmp;
+};
+
+//Forward declaration due to circular reference to PairMLIAPKokkos.
+template <class DeviceType>
+class PairMLIAPKokkos;
+
 template <class DeviceType> class MLIAPDataKokkos : public MLIAPData {
  public:
   MLIAPDataKokkos(class LAMMPS *, int, int *, class MLIAPModel *, class MLIAPDescriptor *,
@@ -57,6 +87,7 @@ template <class DeviceType> class MLIAPDataKokkos : public MLIAPData {
 
   void generate_neighdata(class NeighList *, int = 0, int = 0) override;
   void grow_neigharrays() override;
+  void register_extra_property(const std::string &, int);
 
   void modified(ExecutionSpace space, unsigned int mask, bool ignore_auto_sync = false);
 
@@ -74,6 +105,7 @@ template <class DeviceType> class MLIAPDataKokkos : public MLIAPData {
   DAT::tdual_float_2d k_betas;          // betas for all atoms in list
   DAT::tdual_float_2d k_descriptors;    // descriptors for all atoms in list
   DAT::tdual_float_1d k_eatoms;         // energies for all atoms in list
+  ExtraPropertiesKokkos<DeviceType> k_extra_properties;   // extra_properties data structure
   DAT::tdual_float_2d k_rij;            // distance vector of each neighbor
   DAT::tdual_float_2d k_gradforce;
   DAT::tdual_float_3d k_graddesc;         // descriptor gradient w.r.t. each neighbor
@@ -93,53 +125,8 @@ template <class DeviceType> class MLIAPDataKokkos : public MLIAPData {
 class MLIAPDataKokkosDevice {
 public:
 
-  MLIAPDataKokkosDevice(MLIAPDataKokkos<LMPDeviceType> &base) :
-    size_array_rows(base.size_array_rows),
-    size_array_cols(base.size_array_cols),
-    natoms(base.natoms),
-    yoffset(base.yoffset),
-    zoffset(base.zoffset),
-    ndims_force(base.ndims_force),
-    ndims_virial(base.ndims_virial),
-    size_gradforce(base.size_gradforce),
-    f(base.f_device),
-    gradforce(base.k_gradforce.d_view.data()),
-    betas(base.k_betas.d_view.data()),
-    descriptors(base.k_descriptors.d_view.data()),
-    eatoms(base.k_eatoms.d_view.data()),
-    energy(&base.energy),
-    ndescriptors(base.ndescriptors),
-    nparams(base.nparams),
-    nelements(base.nelements),
-    gamma_nnz(base.gamma_nnz),
-    gamma(base.k_gamma.d_view.data()),
-    gamma_row_index(base.k_gamma_row_index.d_view.data()),
-    gamma_col_index(base.k_gamma_col_index.d_view.data()),
-    egradient(nullptr),
-    ntotal(base.ntotal),
-    nlistatoms(base.nlistatoms),
-    nlocal(base.nlocal),
-    natomneigh(base.natomneigh),
-    numneighs(base.numneighs),
-    iatoms(base.k_iatoms.d_view.data()),
-    pair_i(base.k_pair_i.d_view.data()),
-    ielems(base.k_ielems.d_view.data()),
-    nneigh_max(base.nneigh_max),
-    npairs(base.npairs),
-    jatoms(base.k_jatoms.d_view.data()),
-    jelems(base.k_jelems.d_view.data()),
-    elems(base.k_elems.d_view.data()),
-    rij(base.k_rij.d_view.data()),
-    graddesc(base.k_graddesc.d_view.data()),
-    eflag(base.eflag),
-    vflag(base.vflag),
-    pairmliap(dynamic_cast<PairMLIAPKokkos<LMPDeviceType> *>(base.pairmliap)),
-#if defined(KOKKOS_ENABLE_CUDA)
-    dev(1)
-#else
-    dev(0)
-#endif
-    {  }
+  MLIAPDataKokkosDevice(MLIAPDataKokkos<LMPDeviceType> &base);
+
   int size_array_rows;
   int size_array_cols;
   int natoms;
@@ -192,6 +179,11 @@ public:
 
   int dev;
 
+  ExtraPropertiesKokkos<LMPDeviceType>* extra_properties;
+  //Wrapper functions for access to ExtraPropertiesKokkos struct of MLIAPDataKokkos
+  int get_extra_property_dim(const char*);
+  LMP_FLOAT* get_extra_property_device_pointer(const char*);
+
   //forward_exchange writes into ghosts
   template <typename CommType>
   void forward_exchange(CommType* copy_from, CommType* copy_to, const int vec_len){
@@ -207,7 +199,7 @@ public:
 
 #ifdef LMP_KOKKOS_GPU
   MLIAPDataKokkosDevice(MLIAPDataKokkos<LMPHostType> &base) : ndescriptors(-1),nparams(-1),nelements(-1),ntotal(-1),nlistatoms(-1),nlocal(-1),natomneigh(-1),
-      nneigh_max(-1),npairs(-1)
+      nneigh_max(-1),npairs(-1), extra_properties(nullptr)
   {
     // It cannot get here, but needed for compilation
   }

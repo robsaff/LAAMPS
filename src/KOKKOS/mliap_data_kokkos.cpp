@@ -27,6 +27,93 @@
 /* ---------------------------------------------------------------------- */
 
 namespace LAMMPS_NS {
+
+template<class DeviceType>
+ExtraPropertiesKokkos<DeviceType>::ExtraPropertiesKokkos(class LAMMPS* lmp) : k_nproperties(0), 
+    k_nlistatoms(0), ExtraProperties(lmp) {}
+
+//template<class DeviceType>
+//ExtraPropertiesKokkos<DeviceType>::~ExtraPropertiesKokkos() {
+//  
+//}
+
+template<class DeviceType>
+int ExtraPropertiesKokkos<DeviceType>::get_dim(const std::string & name) {
+  if (k_dims.find(name) == k_dims.end()) {
+    return -1;
+  }
+  return k_dims[name]; 
+} 
+
+template<class DeviceType>
+LMP_FLOAT* ExtraPropertiesKokkos<DeviceType>::get_device_pointer(const std::string & name) {
+  if (k_data.find(name) == k_data.end()) {
+    return nullptr;
+  }              
+  return k_data[name].view_device().data();
+}
+
+template<class DeviceType>
+Kokkos::View<LMP_FLOAT**, Kokkos::LayoutRight, Kokkos::HostSpace> 
+ExtraPropertiesKokkos<DeviceType>::get_host_view(const std::string & name) {
+  if (k_data.find(name) == k_data.end()) {
+    return DAT::tdual_float_2d().view_host();
+  }
+  return k_data[name].view_host();
+}
+
+template<class DeviceType>
+void ExtraPropertiesKokkos<DeviceType>::register_extra_property(const std::string & name, int dim) {
+  k_data[name] = DAT::tdual_float_2d("extra_property_register", k_nlistatoms, dim);
+  k_dims[name] = dim;
+  k_nproperties++;
+}
+
+template<class DeviceType>
+void ExtraPropertiesKokkos<DeviceType>::grow(int new_nlistatoms) {
+  if (new_nlistatoms <= k_nlistatoms) return;
+  //Iterate through each extra property and expand its size
+  for (auto& pair : k_data) {
+    DAT::tdual_float_2d new_view("extra_property_grow", new_nlistatoms, k_dims[pair.first]);
+    if (k_nlistatoms > 0) {
+      auto newSubViewD = Kokkos::subview(new_view.view_device(), std::make_pair(0, k_nlistatoms), std::make_pair(0,k_dims[pair.first]));
+      auto newSubViewH = Kokkos::subview(new_view.view_host(), std::make_pair(0, k_nlistatoms), std::make_pair(0,k_dims[pair.first]));
+      Kokkos::deep_copy(newSubViewD, pair.second.view_device());
+      Kokkos::deep_copy(newSubViewH, pair.second.view_host());
+    }
+    pair.second = new_view;
+  }
+  k_nlistatoms = new_nlistatoms;
+}
+
+template<class DeviceType>
+void ExtraPropertiesKokkos<DeviceType>::modify_host() {
+  for (auto& pair : k_data) {
+    pair.second.template modify<DAT::tdual_float_2d::host_mirror_space>();
+  }
+}
+
+template <class DeviceType>
+void ExtraPropertiesKokkos<DeviceType>::modify_device() {
+  for (auto& pair : k_data) {
+    pair.second.template modify<DAT::tdual_float_2d::execution_space>();
+  }
+}
+
+template<class DeviceType>
+void ExtraPropertiesKokkos<DeviceType>::sync_host() {
+  for (auto& pair : k_data) {
+    pair.second.template sync<DAT::tdual_float_2d::host_mirror_space>();
+  }
+}
+
+template<class DeviceType>
+void ExtraPropertiesKokkos<DeviceType>::sync_device() {
+  for (auto& pair : k_data) {
+    pair.second.template sync<DAT::tdual_float_2d::execution_space>();
+  }
+}
+
 template<class DeviceType>
 MLIAPDataKokkos<DeviceType>::MLIAPDataKokkos(LAMMPS *lmp_in, int gradgradflag_in, int *map_in,
     class MLIAPModel* model_in,
@@ -34,7 +121,8 @@ MLIAPDataKokkos<DeviceType>::MLIAPDataKokkos(LAMMPS *lmp_in, int gradgradflag_in
     class PairMLIAPKokkos<DeviceType>* pairmliap_in) :
     MLIAPData(lmp_in, gradgradflag_in, map_in, model_in, descriptor_in, pairmliap_in),
     k_pairmliap(pairmliap_in),
-    lmp(lmp_in)
+    lmp(lmp_in),
+    k_extra_properties(lmp_in)
 {
   execution_space = ExecutionSpaceFromDevice<DeviceType>::space;
 }
@@ -100,6 +188,7 @@ void MLIAPDataKokkos<DeviceType>::generate_neighdata(class NeighList *list_in, i
     memoryKK->create_kokkos(k_descriptors, descriptors, nlistatoms, ndescriptors, "mliap_data:descriptors");
     memoryKK->destroy_kokkos(k_eatoms,eatoms);
     memoryKK->create_kokkos(k_eatoms, eatoms, nlistatoms, "mliap_data:eatoms");
+    k_extra_properties.grow(nlistatoms);
     nlistatoms_max = nlistatoms;
   }
 
@@ -113,6 +202,7 @@ void MLIAPDataKokkos<DeviceType>::generate_neighdata(class NeighList *list_in, i
       memoryKK->create_kokkos(k_gamma_col_index, gamma_col_index, nlistatoms, gamma_nnz, "mliap_data:gamma_col_index");
       memoryKK->destroy_kokkos(k_gamma,gamma);
       memoryKK->create_kokkos(k_gamma, gamma, nlistatoms, gamma_nnz, "mliap_data:");
+      k_extra_properties.grow(nlistatoms);
       natomgamma_max = nlistatoms;
     }
   }
@@ -267,6 +357,11 @@ void MLIAPDataKokkos<DeviceType>::grow_neigharrays() {
    }
 }
 
+template<class DeviceType>
+void MLIAPDataKokkos<DeviceType>::register_extra_property(const std::string & name, int dim) {
+  k_extra_properties.register_extra_property(name, dim);
+}
+
 /* ---------------------------------------------------------------------- */
 
 template<class DeviceType>
@@ -361,8 +456,69 @@ void MLIAPDataKokkos<DeviceType>::sync(ExecutionSpace space, unsigned int mask, 
 
 /* ---------------------------------------------------------------------- */
 
+MLIAPDataKokkosDevice::MLIAPDataKokkosDevice(MLIAPDataKokkos<LMPDeviceType> &base) :
+    size_array_rows(base.size_array_rows),
+    size_array_cols(base.size_array_cols),
+    natoms(base.natoms),
+    yoffset(base.yoffset),
+    zoffset(base.zoffset),
+    ndims_force(base.ndims_force),
+    ndims_virial(base.ndims_virial),
+    size_gradforce(base.size_gradforce),
+    f(base.f_device),
+    gradforce(base.k_gradforce.d_view.data()),
+    betas(base.k_betas.d_view.data()),
+    descriptors(base.k_descriptors.d_view.data()),
+    eatoms(base.k_eatoms.d_view.data()),
+    energy(&base.energy),
+    ndescriptors(base.ndescriptors),
+    nparams(base.nparams),
+    nelements(base.nelements),
+    gamma_nnz(base.gamma_nnz),
+    gamma(base.k_gamma.d_view.data()),
+    gamma_row_index(base.k_gamma_row_index.d_view.data()),
+    gamma_col_index(base.k_gamma_col_index.d_view.data()),
+    egradient(nullptr),
+    ntotal(base.ntotal),
+    nlistatoms(base.nlistatoms),
+    nlocal(base.nlocal),
+    natomneigh(base.natomneigh),
+    numneighs(base.numneighs),
+    iatoms(base.k_iatoms.d_view.data()),
+    pair_i(base.k_pair_i.d_view.data()),
+    ielems(base.k_ielems.d_view.data()),
+    nneigh_max(base.nneigh_max),
+    npairs(base.npairs),
+    jatoms(base.k_jatoms.d_view.data()),
+    jelems(base.k_jelems.d_view.data()),
+    elems(base.k_elems.d_view.data()),
+    rij(base.k_rij.d_view.data()),
+    graddesc(base.k_graddesc.d_view.data()),
+    eflag(base.eflag),
+    vflag(base.vflag),
+    pairmliap(dynamic_cast<PairMLIAPKokkos<LMPDeviceType> *>(base.pairmliap)),
+    extra_properties(&base.k_extra_properties),
+#if defined(KOKKOS_ENABLE_CUDA)
+    dev(1)
+#else
+    dev(0)
+#endif
+    {  }
+
+int MLIAPDataKokkosDevice::get_extra_property_dim(const char* name) {
+  std::string nameConverted(name);
+  return extra_properties->get_dim(nameConverted);
+}
+
+LMP_FLOAT* MLIAPDataKokkosDevice::get_extra_property_device_pointer(const char* name) {
+  std::string nameConverted(name);
+  return extra_properties->get_device_pointer(nameConverted);
+}
+
 template class MLIAPDataKokkos<LMPDeviceType>;
+template class ExtraPropertiesKokkos<LMPDeviceType>;
 #ifdef LMP_KOKKOS_GPU
 template class MLIAPDataKokkos<LMPHostType>;
+template class ExtraPropertiesKokkos<LMPHostType>;
 #endif
 }// namespace

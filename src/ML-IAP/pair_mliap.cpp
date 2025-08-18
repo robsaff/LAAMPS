@@ -19,6 +19,7 @@
 #include "pair_mliap.h"
 
 #include "mliap_data.h"
+#include "mliap_descriptor.h"
 #include "mliap_descriptor_snap.h"
 #include "mliap_descriptor_so3.h"
 #ifdef MLIAP_ACE
@@ -112,6 +113,10 @@ void PairMLIAP::compute(int eflag, int vflag)
   // calculate stress
 
   if (vflag_fdotr) virial_fdotr_compute();
+
+  // compute extra_properties
+
+  descriptor->compute_extra_properties(data);
 }
 
 /* ----------------------------------------------------------------------
