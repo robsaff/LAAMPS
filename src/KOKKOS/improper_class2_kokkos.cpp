@@ -186,6 +186,7 @@ void ImproperClass2Kokkos<DeviceType>::compute(int eflag_in, int vflag_in)
   }
 
   copymode = 0;
+
 }
 
 /* ---------------------------------------------------------------------- */
