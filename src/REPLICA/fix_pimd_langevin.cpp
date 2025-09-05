@@ -91,6 +91,7 @@ FixPIMDLangevin::FixPIMDLangevin(LAMMPS *lmp, int narg, char **arg) :
   lj_epsilon = 1;
   lj_sigma = 1;
   lj_mass = 1;
+  lj_unit_style = utils::strdup("lj");
   other_planck = 1;
   other_mvv2e = 1;
   fmass = 1.0;
@@ -198,9 +199,18 @@ FixPIMDLangevin::FixPIMDLangevin(LAMMPS *lmp, int narg, char **arg) :
       lj_epsilon = utils::numeric(FLERR, arg[i + 1], false, lmp);
       lj_sigma = utils::numeric(FLERR, arg[i + 2], false, lmp);
       lj_mass = utils::numeric(FLERR, arg[i + 3], false, lmp);
-      other_planck = utils::numeric(FLERR, arg[i + 4], false, lmp);
-      other_mvv2e = utils::numeric(FLERR, arg[i + 5], false, lmp);
-      i += 4;
+      lj_unit_style = utils::strdup(arg[i + 4]);
+      const std::set<std::string> allowed_units =
+          {"lj", "real", "metal", "si", "cgs", "electron", "micro", "nano"};
+
+      if (!allowed_units.count(lj_unit_style)) {
+        error->universe_all(FLERR,
+          fmt::format("Invalid lj_unit_style value '{}' for fix {}",
+                      lj_unit_style, style));
+      }
+      other_planck = planck_map.at(lj_unit_style);
+      other_mvv2e = mvv2e_map.at(lj_unit_style);
+      i += 3;
     } else if (strcmp(arg[i], "thermostat") == 0) {
       if (strcmp(arg[i + 1], "PILE_L") == 0) {
         thermostat = PILE_L;
@@ -445,6 +455,13 @@ void FixPIMDLangevin::init()
   if (strcmp(update->unit_style, "lj") == 0) {
     double planck_star = sqrt(lj_epsilon) * sqrt(lj_mass) * lj_sigma * sqrt(other_mvv2e);
     planck = other_planck / planck_star;
+
+    std::string out = fmt::format("\nUsing LJ reduced units with LJ parameters in unit style {:s}.\n", lj_unit_style);
+    out += fmt::format("The LJ parameters are epsilon = {:.8e}, sigma = {:.8e}, mass = {:.8e}.\n", lj_epsilon, lj_sigma, lj_mass);
+    out += fmt::format("The Planck constant is h = {:.8e} in {:s} units.\n", other_planck, lj_unit_style);
+    out += fmt::format("mvv2e in {:s} units is mvv2e = {:.8e}.\n", lj_unit_style, other_mvv2e);
+    out += fmt::format("The Planck constant is set to h/(sigma*sqrt(mass*epsilon*mvv2e)) = {:.8e} in LJ reduced units.\n\n", planck);
+    if (universe->me == 0) utils::logmesg(lmp, out);
   } else {
     planck = force->hplanck;
   }
@@ -1231,7 +1248,6 @@ void FixPIMDLangevin::spring_force()
   int nlocal = atom->nlocal;
   tagint *tagtmp = atom->tag;
 
-  // printf("iworld = %d, x_last = %d, x_next = %d\n", universe->iworld, x_last, x_next);
   int *mask = atom->mask;
 
   // int idx_tmp = atom->map(1);
