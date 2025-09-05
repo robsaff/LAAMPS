@@ -73,7 +73,8 @@ FixPIMDLangevin::FixPIMDLangevin(LAMMPS *lmp, int narg, char **arg) :
     displacements(nullptr), lam(nullptr), M_x2xp(nullptr), M_xp2x(nullptr), M_f2fp(nullptr),
     M_fp2f(nullptr), modeindex(nullptr), tau_k(nullptr), c1_k(nullptr), c2_k(nullptr),
     _omega_k(nullptr), Lan_s(nullptr), Lan_c(nullptr), random(nullptr), xc(nullptr), xcall(nullptr),
-    x_unwrap(nullptr), id_pe(nullptr), id_press(nullptr), c_pe(nullptr), c_press(nullptr)
+    x_unwrap(nullptr), id_pe(nullptr), id_press(nullptr), c_pe(nullptr), c_press(nullptr),
+    eta(nullptr), eta_dot(nullptr), eta_dotdot(nullptr), eta_mass(nullptr)
 {
   restart_global = 1;
   time_integrate = 1;
@@ -113,6 +114,10 @@ FixPIMDLangevin::FixPIMDLangevin(LAMMPS *lmp, int narg, char **arg) :
   pote = tote = totke = totenthalpy = total_spring_energy = 0.0;
   centroid_vir = vir = vir_ = 0.0;
   ke_bead = se_bead = pe_bead = tote = t_prim = t_vir = t_cv = p_prim = p_md = p_cv = 0.0;
+
+  mtchain = 3;
+  nc_tchain = 1;
+  drag = 0.0;
 
   int seed = -1;
 
@@ -207,8 +212,17 @@ FixPIMDLangevin::FixPIMDLangevin(LAMMPS *lmp, int narg, char **arg) :
         seed = utils::inumeric(FLERR, arg[i + 2], false, lmp);
         i++;
       }
+      else if (strcmp(arg[i + 1], "NHC") == 0) {
+        thermostat = NHC;
+      }
+    } else if (strcmp(arg[i], "tchain") == 0) {
+        mtchain = utils::inumeric(FLERR, arg[i + 1], false, lmp);
+    } else if (strcmp(arg[i],"tloop") == 0) {
+        nc_tchain = utils::inumeric(FLERR, arg[i + 1], false, lmp);
+    } else if (strcmp(arg[i], "drag") == 0) {
+        drag = utils::numeric(FLERR, arg[i + 1], false, lmp);
     } else if (strcmp(arg[i], "tau") == 0) {
-      tau = utils::numeric(FLERR, arg[i + 1], false, lmp);
+        tau = utils::numeric(FLERR, arg[i + 1], false, lmp);
     } else if (strcmp(arg[i], "barostat") == 0) {
       if (strcmp(arg[i + 1], "MTTK") == 0) {
         barostat = MTTK;
@@ -286,6 +300,20 @@ FixPIMDLangevin::FixPIMDLangevin(LAMMPS *lmp, int narg, char **arg) :
       size_vector = 17;
     }
   }
+
+  if (thermostat == NHC) {
+    int ich;
+    eta = new double[mtchain];
+    eta_dot = new double[mtchain+1];
+    eta_dot[mtchain] = 0.0;
+    eta_dotdot = new double[mtchain];
+    for (ich = 0; ich < mtchain; ich++) {
+      eta[ich] = eta_dot[ich] = eta_dotdot[ich] = 0.0;
+    }
+    // eta_mass = new double[mtchain];
+    size_vector += 2*2*mtchain;
+  }
+
   extvector = 1;
   kt = force->boltz * temp;
   if (pstat_flag) FixPIMDLangevin::baro_init();
@@ -307,7 +335,7 @@ FixPIMDLangevin::FixPIMDLangevin(LAMMPS *lmp, int narg, char **arg) :
 
   // initialize Marsaglia RNG with processor-unique seed
 
-  if (tstat_flag) {
+  if (tstat_flag && thermostat == PILE_L) {
     if (integrator == BAOAB || integrator == OBABO) {
       Lan_temp = temp;
       random = new RanMars(lmp, seed + universe->me);
@@ -413,6 +441,13 @@ FixPIMDLangevin::~FixPIMDLangevin()
   memory->destroy(tagrecv);
   memory->destroy(bufbeads);
   if (rootworld != MPI_COMM_NULL) MPI_Comm_free(&rootworld);
+
+  if (tstat_flag && thermostat == NHC) {
+    delete[] eta;
+    delete[] eta_dot;
+    delete[] eta_dotdot;
+    delete[] eta_mass;
+  }
 }
 
 /* ---------------------------------------------------------------------- */
@@ -466,11 +501,17 @@ void FixPIMDLangevin::init()
     dtv = 0.5 * update->dt;
     dtv2 = dtv * dtv;
     dtv3 = THIRD * dtv2 * dtv * force->ftm2v;
+    dthalf = 0.5 * update->dt;
+    dt4 = 0.25 * update->dt;
+    dt8 = 0.125 * update->dt;
   } else if (integrator == BAOAB) {
     dtf = 0.5 * update->dt * force->ftm2v;
     dtv = 0.5 * update->dt;
     dtv2 = dtv * dtv;
     dtv3 = THIRD * dtv2 * dtv * force->ftm2v;
+    dthalf = 0.5 * update->dt;
+    dt4 = 0.25 * update->dt;
+    dt8 = 0.125 * update->dt;
   } else {
     error->universe_all(FLERR, fmt::format("Unknown integrator parameter for fix {}", style));
   }
@@ -481,7 +522,13 @@ void FixPIMDLangevin::init()
 
   nmpimd_init();
 
-  langevin_init();
+  if (thermostat == PILE_L) {
+    langevin_init();
+  }
+
+  if (thermostat == NHC) {
+    nhc_init();
+  }
 
   c_pe = modify->get_compute_by_id(id_pe);
   if (!c_pe) {
@@ -572,7 +619,9 @@ void FixPIMDLangevin::initial_integrate(int /*vflag*/)
   }
   if (integrator == OBABO) {
     if (tstat_flag) {
+
       o_step();
+
       if (removecomflag) remove_com_motion();
       if (pstat_flag) press_o_step();
     }
@@ -582,6 +631,7 @@ void FixPIMDLangevin::initial_integrate(int /*vflag*/)
       press_v_step();
     }
     b_step();
+
     if (method == NMPIMD) {
       inter_replica_comm(x);
       if (cmode == SINGLE_PROC)
@@ -592,6 +642,7 @@ void FixPIMDLangevin::initial_integrate(int /*vflag*/)
       a_step();
       qc_step();
       a_step();
+
     } else if (method == PIMD) {
       q_step();
       q_step();
@@ -677,9 +728,11 @@ void FixPIMDLangevin::final_integrate()
     press_v_step();
   }
   b_step();
+
   if (integrator == OBABO) {
     if (tstat_flag) {
       o_step();
+
       if (removecomflag) remove_com_motion();
       if (pstat_flag) press_o_step();
     }
@@ -1107,12 +1160,104 @@ void FixPIMDLangevin::langevin_init()
 
 /* ---------------------------------------------------------------------- */
 
+void FixPIMDLangevin::nhc_init()
+{
+  double beta = 1.0 / kt;
+  const double _omega_np = np / beta / hbar;
+  double _omega_np_dt_half = _omega_np * update->dt * 0.5;
+
+  _omega_k = new double[np];
+  Lan_c = new double[np];
+  Lan_s = new double[np];
+  if (method == NMPIMD) {
+    if (fmmode == PHYSICAL) {
+      for (int i = 0; i < np; i++) {
+        _omega_k[i] = _omega_np * sqrt(lam[i]) / sqrt(fmass);
+        Lan_c[i] = cos(sqrt(lam[i]) * _omega_np_dt_half);
+        Lan_s[i] = sin(sqrt(lam[i]) * _omega_np_dt_half);
+      }
+    } else if (fmmode == NORMAL) {
+      for (int i = 0; i < np; i++) {
+        _omega_k[i] = _omega_np / sqrt(fmass);
+        Lan_c[i] = cos(_omega_np_dt_half);
+        Lan_s[i] = sin(_omega_np_dt_half);
+      }
+    } else {
+      error->universe_all(FLERR, "Unknown fmmode setting; only physical and normal are supported!");
+    }
+  }
+
+  if (tstat_flag) {
+    t_freq = 1.0 / tau;
+    tdrag_factor = 1.0 - (update->dt * t_freq * drag / nc_tchain);
+  }
+
+  int fix_dof = 0;
+  for (auto &ifix : modify->get_fix_list())
+    if (ifix->dof_flag){
+      fix_dof += ifix->dof(igroup);
+    }
+  int extra_dof = domain->dimension;
+  tdof = domain->dimension * group->count(igroup);
+  tdof -= extra_dof + fix_dof;
+
+  ke_target = tdof * force->boltz * temp;
+
+  if (thermostat == NHC) {
+    if (tstat_flag) {
+      eta_mass = new double[mtchain];
+      if (np == 1){
+        eta_mass[0] = tdof * np * force->boltz * temp / (t_freq*t_freq);
+        for (int ich = 1; ich < mtchain; ich++)
+          eta_mass[ich] = np * force->boltz * temp / (t_freq*t_freq);
+        for (int ich = 1; ich < mtchain; ich++) {
+          eta_dotdot[ich] = (eta_mass[ich-1]*eta_dot[ich-1]*eta_dot[ich-1] -
+                      np * force->boltz * temp) / eta_mass[ich];
+        }
+      }
+      else {
+        eta_mass[0] = tdof * np * force->boltz * temp / (t_freq*t_freq);
+        for (int ich = 1; ich < mtchain; ich++)
+          eta_mass[ich] = np * force->boltz * temp / (_omega_np*_omega_np);
+        for (int ich = 1; ich < mtchain; ich++) {
+          eta_dotdot[ich] = (eta_mass[ich-1]*eta_dot[ich-1]*eta_dot[ich-1] -
+                      np * force->boltz * temp) / eta_mass[ich];
+        }
+      }
+    }
+
+    std::string out = "Initializing PI Langevin equation thermostat...\n";
+    out += "  Bead ID    |    omega    |    tau    |    eta_mass\n";
+    tau_k = new double[np];
+    tau_k[0] = tau;
+    for (int i = 1; i < np; i++) {
+      tau_k[i] = 0.5 / pilescale / _omega_k[i];
+    }
+    if (method == NMPIMD) {
+      for (int i = 0; i < np; i++) {
+        out += fmt::format("      {:d}     {:.8e} {:.8e} {:.8e}\n", i, _omega_k[i], tau_k[i], eta_mass[i]);
+      }
+    } else if (method == PIMD) {
+      for (int i = 0; i < np; i++) {
+        out += fmt::format("      {:d}     {:.8e} {:.8e} {:.8e}\n", i, _omega_np / sqrt(fmass), tau, eta_mass[i]);
+      }
+    }
+    if (thermostat == NHC) out += "  NHC thermostat successfully initialized!\n";
+    out += "\n";
+    if (universe->me == 0) utils::logmesg(lmp, out);
+  }
+}
+
+
+/* ---------------------------------------------------------------------- */
+
 void FixPIMDLangevin::o_step()
 {
   int nlocal = atom->nlocal;
   int *type = atom->type;
-  double beta_np = 1.0 / force->boltz / Lan_temp * inverse_np * force->mvv2e;
+
   if (thermostat == PILE_L) {
+    double beta_np = 1.0 / force->boltz / Lan_temp * inverse_np * force->mvv2e;
     if (method == NMPIMD) {
       for (int i = 0; i < nlocal; i++) {
         atom->v[i][0] = c1_k[universe->iworld] * atom->v[i][0] +
@@ -1131,6 +1276,96 @@ void FixPIMDLangevin::o_step()
         atom->v[i][2] =
             c1 * atom->v[i][2] + c2 * sqrt(1.0 / mass[type[i]] / beta_np) * random->gaussian();
       }
+    }
+  }
+  else if (thermostat == NHC) {
+    nhc_temp_integrate();
+  }
+}
+
+/* ---------------------------------------------------------------------- */
+
+void FixPIMDLangevin::nhc_temp_integrate()
+{
+  int ich;
+  double expfac;
+  int *type = atom->type;
+  double **v = atom->v;
+  int nlocal = atom->nlocal;
+  double kecurrent = 0, t_current;
+
+  for (int i = 0; i < nlocal; i++) {
+    kecurrent += (v[i][0] * v[i][0] + v[i][1] * v[i][1] + v[i][2] * v[i][2]) * mass[type[i]];
+  }
+  kecurrent *= force->mvv2e;
+
+  t_current = kecurrent / force->boltz / tdof;
+
+  if (eta_mass[0] > 0.0)
+    eta_dotdot[0] = (kecurrent - np * ke_target)/eta_mass[0];
+  else eta_dotdot[0] = 0.0;
+
+  double ncfac = 1.0/nc_tchain;
+  for (int iloop = 0; iloop < nc_tchain; iloop++) {
+
+    for (ich = mtchain-1; ich > 0; ich--) {
+      expfac = exp(-ncfac*dt8*eta_dot[ich+1]);
+      eta_dot[ich] *= expfac;
+      eta_dot[ich] += eta_dotdot[ich] * ncfac*dt4;
+      eta_dot[ich] *= tdrag_factor;
+      eta_dot[ich] *= expfac;
+    }
+
+    expfac = exp(-ncfac*dt8*eta_dot[1]);
+    eta_dot[0] *= expfac;
+    eta_dot[0] += eta_dotdot[0] * ncfac*dt4;
+    eta_dot[0] *= tdrag_factor;
+    eta_dot[0] *= expfac;
+
+    factor_eta = exp(-ncfac*dthalf*eta_dot[0]);
+    nh_v_temp();
+
+    // rescale temperature due to velocity scaling
+    // should not be necessary to explicitly recompute the temperature
+
+    t_current *= factor_eta*factor_eta;
+    kecurrent = tdof * force->boltz * t_current;
+
+    if (eta_mass[0] > 0.0)
+      eta_dotdot[0] = (kecurrent - np * ke_target)/eta_mass[0];
+    else eta_dotdot[0] = 0.0;
+
+    for (ich = 0; ich < mtchain; ich++)
+      eta[ich] += ncfac*dthalf*eta_dot[ich];
+
+    eta_dot[0] *= expfac;
+    eta_dot[0] += eta_dotdot[0] * ncfac*dt4;
+    eta_dot[0] *= expfac;
+
+    for (ich = 1; ich < mtchain; ich++) {
+      expfac = exp(-ncfac*dt8*eta_dot[ich+1]);
+      eta_dot[ich] *= expfac;
+      eta_dotdot[ich] = (eta_mass[ich-1]*eta_dot[ich-1]*eta_dot[ich-1]
+                         - np * force->boltz * temp)/eta_mass[ich];
+      eta_dot[ich] += eta_dotdot[ich] * ncfac*dt4;
+      eta_dot[ich] *= expfac;
+    }
+  }
+}
+
+/* ---------------------------------------------------------------------- */
+
+void FixPIMDLangevin::nh_v_temp()
+{
+  double **v = atom->v;
+  int *mask = atom->mask;
+  int nlocal = atom->nlocal;
+
+  for (int i = 0; i < nlocal; i++) {
+    if (mask[i] & groupbit) {
+      v[i][0] *= factor_eta;
+      v[i][1] *= factor_eta;
+      v[i][2] *= factor_eta;
     }
   }
 }
@@ -1706,44 +1941,106 @@ void FixPIMDLangevin::restart(char *buf)
   for (int i = 0; i < 6; i++) vw[i] = list[n++];
 }
 
-/* ---------------------------------------------------------------------- */
+/* ----------------------------------------------------------------------
+   if thermostat == NHC, return a single element of the following vectors, in this order:
+      eta[tchain], eta_dot[tchain], PE_eta[tchain], KE_eta_dot[tchain]
+------------------------------------------------------------------------- */
 
 double FixPIMDLangevin::compute_vector(int n)
 {
   if (n == 0) return ke_bead;
-  if (n == 1) return se_bead;
-  if (n == 2) return pe_bead;
-  if (n == 3) return tote;
-  if (n == 4) return t_prim;
-  if (n == 5) return t_vir;
-  if (n == 6) return t_cv;
-  if (n == 7) return p_prim;
-  if (n == 8) return p_md;
-  if (n == 9) return p_cv;
+  n -= 1;
+  if (n == 0) return se_bead;
+  n -= 1;
+  if (n == 0) return pe_bead;
+  n -= 1;
+  if (n == 0) return tote;
+  n -= 1;
+  if (n == 0) return t_prim;
+  n -= 1;
+  if (n == 0) return t_vir;
+  n -= 1;
+  if (n == 0) return t_cv;
+  n -= 1;
+  if (n == 0) return p_prim;
+  n -= 1;
+  if (n == 0) return p_md;
+  n -= 1;
+  if (n == 0) return p_cv;
+  n -= 1;
 
   if (pstat_flag) {
     double volume = domain->xprd * domain->yprd * domain->zprd;
     if (pstyle == ISO) {
-      if (n == 10) return vw[0];
+      if (n == 0) return vw[0];
+      n -= 1;
       if (barostat == BZP) {
-        if (n == 11) return 0.5 * W * vw[0] * vw[0];
+        if (n == 0) return 0.5 * W * vw[0] * vw[0];
       } else if (barostat == MTTK) {
-        if (n == 11) return 1.5 * W * vw[0] * vw[0];
+        if (n == 0) return 1.5 * W * vw[0] * vw[0];
       }
-      if (n == 12) { return np * Pext * volume / force->nktv2p; }
-      if (n == 13) { return -Vcoeff * np * kt * log(volume); }
-      if (n == 14) return totenthalpy;
+      n -= 1;
+      if (n == 0) { return np * Pext * volume / force->nktv2p; }
+      n -= 1;
+      if (n == 0) { return -Vcoeff * np * kt * log(volume); }
+      n -= 1;
+      if (n == 0) return totenthalpy;
+      n -= 1;
     } else if (pstyle == ANISO) {
-      if (n == 10) return vw[0];
-      if (n == 11) return vw[1];
-      if (n == 12) return vw[2];
-      if (n == 13) return 0.5 * W * (vw[0] * vw[0] + vw[1] * vw[1] + vw[2] * vw[2]);
-      if (n == 14) { return np * Pext * volume / force->nktv2p; }
-      if (n == 15) {
+      if (n == 0) return vw[0];
+      n -= 1;
+      if (n == 0) return vw[1];
+      n -= 1;
+      if (n == 0) return vw[2];
+      n -= 1;
+      if (n == 0) return 0.5 * W * (vw[0] * vw[0] + vw[1] * vw[1] + vw[2] * vw[2]);
+      n -= 1;
+      if (n == 0) { return np * Pext * volume / force->nktv2p; }
+      n -= 1;
+      if (n == 0) {
         double volume = domain->xprd * domain->yprd * domain->zprd;
         return -Vcoeff * np * kt * log(volume);
       }
-      if (n == 16) return totenthalpy;
+      n -= 1;
+      if (n == 0) return totenthalpy;
+      n -= 1;
+    }
+  }
+
+  if (thermostat == NHC) {
+    int ilen;
+
+    if (tstat_flag) {
+      ilen = mtchain;
+      if (n < ilen) return eta[n];
+      n -= ilen;
+      ilen = mtchain;
+      if (n < ilen) return eta_dot[n];
+      n -= ilen;
+    }
+
+    double kt = force->boltz * temp;
+    int ich;
+
+    if (tstat_flag) {
+      ilen = mtchain;
+      if (n < ilen) {
+        ich = n;
+        if (ich == 0)
+          return np * ke_target * eta[0];
+        else
+          return np * kt * eta[ich];
+      }
+      n -= ilen;
+      ilen = mtchain;
+      if (n < ilen) {
+        ich = n;
+        if (ich == 0)
+          return 0.5*eta_mass[0]*eta_dot[0]*eta_dot[0];
+        else
+          return 0.5*eta_mass[ich]*eta_dot[ich]*eta_dot[ich];
+      }
+      n -= ilen;
     }
   }
 

@@ -33,7 +33,7 @@ class FixPIMDLangevin : public Fix {
   enum { PHYSICAL, NORMAL };
   enum { BAOAB, OBABO };
   enum { ISO, ANISO, TRICLINIC };
-  enum { PILE_L };
+  enum { PILE_L, NHC };
   enum { MTTK, BZP };
   enum { NVE, NVT, NPH, NPT };
   enum { SINGLE_PROC, MULTI_PROC };
@@ -71,6 +71,21 @@ class FixPIMDLangevin : public Fix {
   double masstotal;
 
   double fixedpoint[3];    // location of dilation fixed-point
+
+  // NHC
+
+  double *eta, *eta_dot;    // chain thermostat for particles
+  double *eta_dotdot;
+  double *eta_mass;
+
+  int mtchain;                 // length of chain
+  int nc_tchain;
+  double factor_eta;
+  double drag, tdrag_factor;     // drag factor on particle thermostat
+  double t_freq;
+  double t_period;
+  double tdof;
+  double t_current, ke_target;
 
   // ring-polymer model
 
@@ -118,7 +133,7 @@ class FixPIMDLangevin : public Fix {
 
   /* Langevin integration */
 
-  double dtv, dtf, dtv2, dtv3;
+  double dtv, dtf, dtv2, dtv3, dthalf, dt4, dt8;
   double gamma, c1, c2, tau;
   double *tau_k, *c1_k, *c2_k;
   double pilescale;
@@ -129,12 +144,16 @@ class FixPIMDLangevin : public Fix {
 
   int tstat_flag;    // tstat_flat = 1 if thermostat if used
   void langevin_init();
+  void nhc_init();
   void b_step();    // integrate for dt/2 according to B part (v <- v + f * dt/2)
   void
   a_step();    // integrate for dt/2 according to A part (non-centroid mode, harmonic force between replicas)
   void qc_step();    // integrate for dt/2 for the centroid mode (x <- x + v * dt/2)
   void o_step();     // integrate for dt according to O part (O-U process, for thermostating)
   void q_step();     // integrate for dt/2 for all the beads (x <- x + v * dt/2)
+  void nhc_temp_integrate();
+
+  virtual void nh_v_temp();
 
   /* Bussi-Zykova-Parrinello barostat */
 
@@ -189,6 +208,7 @@ class FixPIMDLangevin : public Fix {
   void compute_xf_vir();
   void compute_cvir();
   void compute_totenthalpy();
+  void compute_kecurrent();
 
   void write_restart(FILE *fp) override;
   int size_restart_global();
