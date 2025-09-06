@@ -71,6 +71,7 @@ gives those details.
    * :ref:`MACHDYN <PKG-MACHDYN>`
    * :ref:`MANIFOLD <PKG-MANIFOLD>`
    * :ref:`MANYBODY <PKG-MANYBODY>`
+   * :ref:`MBX <PKG-MBX>`
    * :ref:`MC <PKG-MC>`
    * :ref:`MDI <PKG-MDI>`
    * :ref:`MEAM <PKG-MEAM>`
@@ -1506,6 +1507,32 @@ A variety of many-body and bond-order potentials.  These include
 * ``examples/streitz``
 * ``examples/vashishta``
 * bench/in.eam
+
+----------
+
+.. _PKG-MBX:
+
+MBX Package
+-----------
+
+**Contents**
+
+The fix mbx and pair_style mbx commands implement the MBX library for
+MB-pol and MB-nrg data-driven many-body potential energy functions. MBX
+is called using both the :doc:`fix mbx <fix_mbx>` and :doc:`pair_style mbx <pair_mbx>` commands, which
+together allow for MB-nrg potentials such as MB-pol to be used in LAMMPS.
+For more information on MBX, see the `MBX library <https://mbxsimulations.com>`_ website.
+
+**Authors:** The `MBX library <https://mbxsimulations.com>`_ is developed
+by the Paesani group at the University of California, San Diego. Major contributors
+include: Marc Riera and Ethan Bull-Vulpe.
+
+**Supporting info:**
+
+* ``src/MBX``: filenames -> commands
+* :doc:`pair_style mbx <pair_mbx>`
+* :doc:`fix mbx <fix_mbx>`
+* https://mbxsimulations.com/
 
 ----------
 
